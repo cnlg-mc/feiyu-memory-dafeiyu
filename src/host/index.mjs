@@ -1981,12 +1981,19 @@ const appendWindow = Number.isFinite(config.appendWindowTurns) ? config.appendWi
     personaBaseline = archive.persona;
     await persist();
   }
-  /** 序号（1-based，按时间正序）→ 日记条目。与面板 list 排序一致。 */
+  /**
+   * 序号（1-based，按 created_at 正序）→ 日记条目。
+   *
+   * ⚠️ 排序基准必须和面板列表、网页端三处**完全一致**：都用 created_at 正序。
+   * 原来这里用 `updated_at ?? created_at` —— 编辑过的条目 updated_at 会跳到队尾，
+   * 面板上"第 N 条"和这里解析出来的条目对不上，用户填 2 却删掉/改错第 6 条。
+   * 序号是给人看的，就得用那个唯一、稳定、跟展示一致的基准。
+   */
   function panelDiaryByIndex(idx) {
     const events = archive.diary
       .filter((e) => e?.kind !== 'note')
       .slice()
-      .sort((a, b) => (a.updated_at ?? a.created_at) - (b.updated_at ?? b.created_at));
+      .sort((a, b) => (a.created_at ?? 0) - (b.created_at ?? 0));
     const n = Number(idx);
     return Number.isInteger(n) && n >= 1 && n <= events.length ? events[n - 1] : null;
   }
@@ -2649,15 +2656,19 @@ const appendWindow = Number.isFinite(config.appendWindowTurns) ? config.appendWi
       await writeFile(handPath, String(text ?? ''), 'utf8');
     };
 
-    const VERSION = '0.3.3';
+    const VERSION = '0.3.4';
     let selectedDiaryId = ''; // 记忆页当前选中的日记 id
 
-    // 序号 → 条目：跟面板 diaryList 排序一致（按时间正序，1-based）
+    // 序号 → 条目：**统一按 created_at 正序，1-based。**
+    // 跟网页端 events、面板 diaryList 用同一把尺子。原来用 updated_at ?? created_at，
+    // 编辑过的条目会挪位，导致"看到的第 N 条"和"删掉的第 N 条"不是同一条 —— 删错人。
+    // 越界（删完列表变短、delIndex 还是旧值）返回 null，让上层报"序号不对"而不是
+    // events[n-1] 直接 undefined 触发 RangeError。
     const resolveByIndex = (idx) => {
       const events = archive.diary
         .filter((e) => e?.kind !== 'note')
         .slice()
-        .sort((a, b) => (a.updated_at ?? a.created_at) - (b.updated_at ?? b.created_at));
+        .sort((a, b) => (a.created_at ?? 0) - (b.created_at ?? 0));
       const n = Number(idx);
       return Number.isInteger(n) && n >= 1 && n <= events.length ? events[n - 1] : null;
     };
@@ -2780,9 +2791,12 @@ const appendWindow = Number.isFinite(config.appendWindowTurns) ? config.appendWi
             if (!alive) return;
             const handText = await readHand();
             const personaText = String(archive.persona ?? '');
-            const events = data.events;
-            const diaryList = events.slice().reverse().map((e, i) => ({
-              title: `${events.length - i}. ${short(e.text, 40)}`,
+            const events = data.events; // collect() 已按 created_at 正序，编号 1 = 最早
+            // ⚠️ 列表不再 reverse：显示顺序必须和 resolveByIndex / 网页端一致。
+            // 原来 reverse 后最新排在最上、编号却是 events.length-i（倒着数），
+            // 用户照着"1."去删，resolveByIndex(1) 删的却是最早那条 —— 方向相反，删错。
+            const diaryList = events.map((e, i) => ({
+              title: `${i + 1}. ${short(e.text, 40)}`,
               subtitle: fmtTime(e.created_at ?? e.updated_at),
               icon: 'note',
             }));
