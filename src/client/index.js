@@ -43,7 +43,7 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'feiyu-diary';
     /** 主机的数据接口前缀，和 host 半边的 PANEL_BASE 必须对得上 */
     const API = '/feiyu-diary';
-    const VERSION = '0.3.3';
+    const VERSION = '0.3.5';
 
     /**
      * 主题 token。全部走 CSS 变量，浅色/深色自动跟着切换 ——
@@ -230,6 +230,21 @@ window.__ModuleLoader__.load({
       const [editPersona, setEditPersona] = useState('');
       const [diaryIndex, setDiaryIndex] = useState(1);
       const [editDiary, setEditDiary] = useState('');
+      // 删除队列：勾选中的日记 id（网页端是真 checkbox）
+      const [checked, setChecked] = useState(() => new Set());
+      // 技能编辑草稿
+      const [skillName, setSkillName] = useState('');
+      const [skillDesc, setSkillDesc] = useState('');
+      const [skillContent, setSkillContent] = useState('');
+
+      const toggleChecked = (id) => {
+        setChecked((prev) => {
+          const next = new Set(prev);
+          if (next.has(id)) next.delete(id);
+          else next.add(id);
+          return next;
+        });
+      };
 
       useEffect(() => {
         let alive = true;
@@ -322,6 +337,7 @@ window.__ModuleLoader__.load({
         ['hand', '手记'],
         ['persona', '人格'],
         ['memory', '记忆'],
+        ['skill', '技能'],
         ['about', '关于'],
       ];
 
@@ -499,7 +515,46 @@ window.__ModuleLoader__.load({
                 h(
                   'p',
                   { style: { fontSize: 13, color: C.text2, margin: '14px 0 8px' } },
-                  `全部日记（按时间排，共 ${events.length} 条）：`,
+                  checked.size > 0
+                    ? `已勾选 ${checked.size} 条（删除不可恢复）：`
+                    : `全部日记（按时间排，共 ${events.length} 条）：`,
+                ),
+                h(
+                  'div',
+                  { style: { display: 'flex', gap: 8, marginBottom: 8, flexWrap: 'wrap' } },
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      style: { ...btnStyle(false) },
+                      onClick: () => setChecked(new Set(events.map((x) => x.e.id))),
+                    },
+                    '全选',
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      style: { ...btnStyle(false) },
+                      onClick: () => setChecked(new Set()),
+                    },
+                    '清空勾选',
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      style: { ...btnStyle(true) },
+                      disabled: checked.size === 0,
+                      onClick: () => {
+                        if (!window.confirm(`删除勾选的 ${checked.size} 条？\n删掉就找不回来了。`)) return;
+                        const ids = [...checked];
+                        post('delDiaryBatch', { ids }, `已删除 ${ids.length} 条`);
+                        setChecked(new Set());
+                      },
+                    },
+                    `删除勾选的 ${checked.size} 条`,
+                  ),
                 ),
                 h(
                   'div',
@@ -526,13 +581,27 @@ window.__ModuleLoader__.load({
                               fontSize: 12,
                               color: C.text2,
                               cursor: 'pointer',
+                              display: 'flex',
+                              gap: 8,
+                              alignItems: 'flex-start',
                             },
                             onClick: () => {
                               setDiaryIndex(n);
                               setEditDiary(String(e.text ?? ''));
                             },
                           },
-                          `${n}. ${String(e.text ?? '').slice(0, 40)}${String(e.text ?? '').length > 40 ? '…' : ''}  · ${fmtTime(e.created_at)}`,
+                          h('input', {
+                            type: 'checkbox',
+                            checked: checked.has(e.id),
+                            onClick: (ev) => ev.stopPropagation(),
+                            onChange: () => toggleChecked(e.id),
+                            style: { marginTop: 2, flex: 'none' },
+                          }),
+                          h(
+                            'span',
+                            { style: { flex: '1 1 auto', minWidth: 0 } },
+                            `${n}. ${String(e.text ?? '').slice(0, 40)}${String(e.text ?? '').length > 40 ? '…' : ''}  · ${fmtTime(e.created_at)}`,
+                          ),
                         ),
                       ),
                 ),
@@ -573,30 +642,109 @@ window.__ModuleLoader__.load({
                     '保存这条',
                   ),
                 ),
+              )
+            : null,
+
+          // ── 技能页 ──
+          tab === 'skill'
+            ? h(
+                'div',
+                null,
+                h(
+                  'p',
+                  { style: { fontSize: 13, color: C.text2, margin: '14px 0 8px' } },
+                  `技能 ${(d.skills ?? []).length} 个 · ${d.skillsDir ?? ''}`,
+                ),
+                h(
+                  'div',
+                  {
+                    style: {
+                      maxHeight: 260,
+                      overflowY: 'auto',
+                      border: `1px solid ${C.border1}`,
+                      borderRadius: 8,
+                      padding: 8,
+                      background: C.layer1,
+                    },
+                  },
+                  (d.skills ?? []).length === 0
+                    ? h(Empty, { text: '还没有技能。AI 学到的技能会自己写进来。' })
+                    : (d.skills ?? []).map((s) =>
+                        h(
+                          'div',
+                          {
+                            key: s.name,
+                            style: {
+                              padding: '6px 4px',
+                              borderBottom: `1px solid ${C.border1}`,
+                              fontSize: 12,
+                              color: C.text2,
+                              cursor: 'pointer',
+                            },
+                            onClick: () => {
+                              setSkillName(s.name);
+                              setSkillDesc(s.description ?? '');
+                              setSkillContent(s.content ?? '');
+                            },
+                          },
+                          `${s.name}${s.learnedBy ? ' · AI 学的' : ''} — ${s.description ?? ''}`,
+                        ),
+                      ),
+                ),
                 h(
                   Section,
-                  { title: '删除第 N 条' },
+                  { title: '新建 / 改写技能' },
+                  h('input', {
+                    type: 'text',
+                    placeholder: '名字（小写字母数字短横线）',
+                    value: skillName,
+                    style: { ...fieldStyle, marginBottom: 8 },
+                    onChange: (ev) => setSkillName(ev.target.value),
+                  }),
+                  h('input', {
+                    type: 'text',
+                    placeholder: '一句话说明',
+                    value: skillDesc,
+                    style: { ...fieldStyle, marginBottom: 8 },
+                    onChange: (ev) => setSkillDesc(ev.target.value),
+                  }),
+                  h('textarea', {
+                    style: { ...fieldStyle, minHeight: 140 },
+                    value: skillContent,
+                    maxLength: 2000,
+                    onChange: (ev) => setSkillContent(ev.target.value),
+                  }),
                   h(
                     'div',
-                    { style: { display: 'flex', gap: 8, alignItems: 'center' } },
-                    h('input', {
-                      type: 'number',
-                      min: 1,
-                      max: events.length || 1,
-                      value: diaryIndex,
-                      style: { ...fieldStyle, width: 90 },
-                      onChange: (ev) => setDiaryIndex(Number(ev.target.value)),
-                    }),
+                    { style: { marginTop: 10, display: 'flex', gap: 8 } },
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        style: btnStyle(true),
+                        onClick: () =>
+                          post('saveSkill', { name: skillName, description: skillDesc, content: skillContent }, '技能已保存'),
+                      },
+                      '保存技能',
+                    ),
                     h(
                       'button',
                       {
                         type: 'button',
                         style: btnStyle(false),
                         onClick: () => {
-                          if (window.confirm(`删除第 ${diaryIndex} 条？`)) post('delDiary', { index: diaryIndex }, '已删除这条记忆');
+                          if (!skillName) {
+                            setToast('先点一个技能');
+                            return;
+                          }
+                          if (!window.confirm(`删除技能 ${skillName}？`)) return;
+                          post('delSkill', { name: skillName }, '技能已删除');
+                          setSkillName('');
+                          setSkillDesc('');
+                          setSkillContent('');
                         },
                       },
-                      '删除这条',
+                      '删除这个技能',
                     ),
                   ),
                 ),
@@ -646,6 +794,7 @@ window.__ModuleLoader__.load({
                 ),
               )
             : null,
+
         ),
       );
     }

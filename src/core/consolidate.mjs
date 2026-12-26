@@ -86,10 +86,25 @@ export const CONSOLIDATION_SYSTEM = `你是一个日记作者。你的工作是�
     "nickname": string | null,
     "familiarityDelta": number
   },
-  "forget": string[]
+  "forget": string[],
+  "skill": null | {
+    "name": string,
+    "description": string,
+    "content": string
+  }
 }
 
 familiarityDelta 范围 -0.05 ~ 0.05。resolved 只对 kind=failure 有意义，其余给 null。
+
+**skill**：只有当这轮里你**学到了一条以后能照着做的具体做法**时才写，
+否则一律 null。门槛很高 —— 下面这些都不算：
+  · 「以后要先问清楚再动手」这种空话（没有具体步骤）
+  · 「他喜欢简洁的回答」这种关于他的观察（那是日记，不是技能）
+  · 一次性的小技巧（下次不会再遇到）
+算得上的样子：
+  · "B站投稿必须带 csrf，先访问站点种 cookie" —— 有具体步骤、能照做
+  · "删日记要立墓碑，否则磁盘合并会捞回来" —— 有具体机制、能照做
+name 用小写字母、数字、短横线（如 b-post-csrf）。content 写具体步骤，200 字以内。
 
 正例 ——
 输入：用户说"不对，我说的是 Python，你怎么上来就写 Java"
@@ -676,10 +691,28 @@ export function applyConsolidation(archive, rawParsed, context = {}, options = {
     if (removed > 0) notes.push(`按模型要求忘掉 ${removed} 条`);
   }
 
+  // —— 技能 ——
+  //
+  // **技能不写进档案**：它落在 `~/.dsh/skills/<name>/SKILL.md`，
+  // 跟档案是两个地方（档案跟着档案走，技能跟着技能目录走）。
+  // 这里只把模型写的那一条**挑出来交给调用方**，落盘由 host 做。
+  const rawSkill = parsed?.skill;
+  let skill = null;
+  if (rawSkill && typeof rawSkill === 'object' && !Array.isArray(rawSkill)) {
+    const sName = typeof rawSkill.name === 'string' ? rawSkill.name.trim() : '';
+    const sDesc = typeof rawSkill.description === 'string' ? rawSkill.description.trim() : '';
+    const sContent = typeof rawSkill.content === 'string' ? rawSkill.content.trim() : '';
+    if (sName !== '' && sContent !== '') {
+      skill = { name: sName, description: sDesc.slice(0, 200), content: sContent.slice(0, 2000) };
+    } else {
+      notes.push('技能字段不完整，丢弃');
+    }
+  }
+
   next.manifest.updated_at = now;
   next.manifest.diary_count = next.diary.length;
 
-  return { archive: next, notes, accepted, appended };
+  return { archive: next, notes, accepted, appended, skill };
 }
 
 /* ───────────────── 这里原本有 appendPersonaLearnings，删了 ───────────────── */
