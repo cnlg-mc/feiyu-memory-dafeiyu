@@ -43,7 +43,7 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'feiyu-diary';
     /** 主机的数据接口前缀，和 host 半边的 PANEL_BASE 必须对得上 */
     const API = '/feiyu-diary';
-    const VERSION = '0.3.5';
+    const VERSION = '0.3.6';
 
     /**
      * 主题 token。全部走 CSS 变量，浅色/深色自动跟着切换 ——
@@ -236,6 +236,31 @@ window.__ModuleLoader__.load({
       const [skillName, setSkillName] = useState('');
       const [skillDesc, setSkillDesc] = useState('');
       const [skillContent, setSkillContent] = useState('');
+      // 资源条目草稿（代理 / token 这类配置）
+      const [resId, setResId] = useState('');
+      const [resCategory, setResCategory] = useState('代理');
+      const [resName, setResName] = useState('');
+      const [resContent, setResContent] = useState('');
+      const [resNote, setResNote] = useState('');
+      const [resSecret, setResSecret] = useState(true);
+      const [showResContent, setShowResContent] = useState(false);
+
+      /** 敏感条目默认打码，点「显示」才展开 */
+      const maskRes = (text, secret) => {
+        const s = String(text ?? '');
+        if (!secret || showResContent) return s.length > 120 ? `${s.slice(0, 120)}…` : s;
+        if (s.length <= 12) return '••••••';
+        return `${s.slice(0, 4)}••••••${s.slice(-4)}`;
+      };
+
+      const resetResDraft = () => {
+        setResId('');
+        setResCategory('代理');
+        setResName('');
+        setResContent('');
+        setResNote('');
+        setResSecret(true);
+      };
 
       const toggleChecked = (id) => {
         setChecked((prev) => {
@@ -584,9 +609,10 @@ window.__ModuleLoader__.load({
                               display: 'flex',
                               gap: 8,
                               alignItems: 'flex-start',
+                              flexWrap: 'wrap',
                             },
                             onClick: () => {
-                              setDiaryIndex(n);
+                              setDiaryIndex(diaryIndex === n ? 0 : n);
                               setEditDiary(String(e.text ?? ''));
                             },
                           },
@@ -602,45 +628,49 @@ window.__ModuleLoader__.load({
                             { style: { flex: '1 1 auto', minWidth: 0 } },
                             `${n}. ${String(e.text ?? '').slice(0, 40)}${String(e.text ?? '').length > 40 ? '…' : ''}  · ${fmtTime(e.created_at)}`,
                           ),
+                          // 点条目才展开的内联编辑，不占常驻空间
+                          diaryIndex === n
+                            ? h(
+                                'div',
+                                {
+                                  onClick: (ev) => ev.stopPropagation(),
+                                  style: { flex: '1 0 100%', marginTop: 8 },
+                                },
+                                h('textarea', {
+                                  style: { ...fieldStyle, minHeight: 100 },
+                                  value: editDiary,
+                                  maxLength: 2000,
+                                  onChange: (ev) => setEditDiary(ev.target.value),
+                                }),
+                                h(
+                                  'div',
+                                  { style: { marginTop: 8, display: 'flex', gap: 8 } },
+                                  h(
+                                    'button',
+                                    {
+                                      type: 'button',
+                                      style: btnStyle(true),
+                                      onClick: () => post('saveDiary', { index: n, text: editDiary }, '日记已保存'),
+                                    },
+                                    '保存这条',
+                                  ),
+                                  h(
+                                    'button',
+                                    {
+                                      type: 'button',
+                                      style: btnStyle(false),
+                                      onClick: () => {
+                                        setDiaryIndex(0);
+                                        setEditDiary('');
+                                      },
+                                    },
+                                    '收起',
+                                  ),
+                                ),
+                              )
+                            : null,
                         ),
                       ),
-                ),
-                h(
-                  Section,
-                  { title: '编辑第 N 条（序号见上）' },
-                  h(
-                    'div',
-                    { style: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8 } },
-                    h('span', { style: { fontSize: 12, color: C.text2 } }, '第几条'),
-                    h('input', {
-                      type: 'number',
-                      min: 1,
-                      max: events.length || 1,
-                      value: diaryIndex,
-                      style: { ...fieldStyle, width: 90 },
-                      onChange: (ev) => {
-                        const n = Number(ev.target.value);
-                        setDiaryIndex(n);
-                        const t = events[Math.max(0, Math.min(events.length - 1, n - 1))];
-                        setEditDiary(t ? String(t.text ?? '') : '');
-                      },
-                    }),
-                  ),
-                  h('textarea', {
-                    style: { ...fieldStyle, minHeight: 140 },
-                    value: editDiary,
-                    maxLength: 2000,
-                    onChange: (ev) => setEditDiary(ev.target.value),
-                  }),
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      style: { ...btnStyle(true), marginTop: 10 },
-                      onClick: () => post('saveDiary', { index: diaryIndex, text: editDiary }, '日记已保存'),
-                    },
-                    '保存这条',
-                  ),
                 ),
               )
             : null,
@@ -650,6 +680,175 @@ window.__ModuleLoader__.load({
             ? h(
                 'div',
                 null,
+                // ── 资源条目：代理 / token / 其它 ──
+                h(
+                  'p',
+                  { style: { fontSize: 13, color: C.text2, margin: '14px 0 8px' } },
+                  `资源 ${(d.resources ?? []).length} 条（代理、token 这类配置，默认打码）：`,
+                ),
+                h(
+                  'div',
+                  {
+                    style: {
+                      maxHeight: 260,
+                      overflowY: 'auto',
+                      border: `1px solid ${C.border1}`,
+                      borderRadius: 8,
+                      padding: 8,
+                      background: C.layer1,
+                    },
+                  },
+                  (d.resources ?? []).length === 0
+                    ? h(Empty, { text: '还没有资源条目。' })
+                    : (d.resources ?? []).map((r) =>
+                        h(
+                          'div',
+                          {
+                            key: r.id,
+                            style: {
+                              padding: '8px 4px',
+                              borderBottom: `1px solid ${C.border1}`,
+                              fontSize: 12,
+                              color: C.text2,
+                              display: 'flex',
+                              gap: 8,
+                              alignItems: 'center',
+                              flexWrap: 'wrap',
+                            },
+                          },
+                          h('span', { style: { flex: '1 1 220px', minWidth: 0 } },
+                            `[${r.category}] ${r.name} — ${maskRes(r.content, r.secret)}` +
+                            (r.note ? ` · ${r.note}` : ''),
+                          ),
+                          h(
+                            'button',
+                            {
+                              type: 'button',
+                              style: { ...linkStyle(C.brand), fontSize: 12 },
+                              onClick: () => {
+                                setResId(r.id);
+                                setResCategory(r.category);
+                                setResName(r.name);
+                                setResContent(r.content);
+                                setResNote(r.note ?? '');
+                                setResSecret(r.secret === true);
+                              },
+                            },
+                            '编辑',
+                          ),
+                          h(
+                            'button',
+                            {
+                              type: 'button',
+                              style: { ...linkStyle(C.brand), fontSize: 12 },
+                              onClick: () => {
+                                if (navigator.clipboard?.writeText) navigator.clipboard.writeText(r.content);
+                                setToast('已复制内容');
+                              },
+                            },
+                            '复制',
+                          ),
+                        ),
+                      ),
+                ),
+                h(
+                  Section,
+                  { title: resId ? '改写资源条目' : '新增资源条目' },
+                  h('div', { style: { display: 'flex', gap: 8, marginBottom: 8, flexWrap: 'wrap' } },
+                    h('select', {
+                      value: resCategory,
+                      style: { ...fieldStyle, width: 100 },
+                      onChange: (ev) => setResCategory(ev.target.value),
+                    }, (d.resourceCategories ?? ['代理', 'token', '其它']).map((c) => h('option', { key: c, value: c }, c))),
+                    h('input', {
+                      type: 'text',
+                      placeholder: '名称',
+                      value: resName,
+                      style: { ...fieldStyle, flex: '1 1 160px' },
+                      onChange: (ev) => setResName(ev.target.value),
+                    }),
+                  ),
+                  h('textarea', {
+                    style: { ...fieldStyle, minHeight: 80 },
+                    placeholder: '内容（代理链接 / token 等）',
+                    value: showResContent ? resContent : (resSecret ? maskRes(resContent, true) : resContent),
+                    readOnly: !showResContent && resSecret,
+                    maxLength: 8000,
+                    onChange: (ev) => setResContent(ev.target.value),
+                  }),
+                  h('input', {
+                    type: 'text',
+                    placeholder: '备注（可选）',
+                    value: resNote,
+                    style: { ...fieldStyle, marginTop: 8 },
+                    onChange: (ev) => setResNote(ev.target.value),
+                  }),
+                  h(
+                    'div',
+                    { style: { marginTop: 10, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
+                    h('label', { style: { fontSize: 12, color: C.text2, display: 'inline-flex', gap: 4, alignItems: 'center' } },
+                      h('input', {
+                        type: 'checkbox',
+                        checked: resSecret,
+                        onChange: (ev) => setResSecret(ev.target.checked),
+                      }),
+                      '敏感（默认打码）',
+                    ),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        style: { ...linkStyle(C.brand), fontSize: 12 },
+                        onClick: () => setShowResContent((v) => !v),
+                      },
+                      showResContent ? '隐藏内容' : '显示内容',
+                    ),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        style: btnStyle(true),
+                        onClick: () =>
+                          post('saveResource', {
+                            id: resId,
+                            category: resCategory,
+                            name: resName,
+                            content: resContent,
+                            note: resNote,
+                            secret: resSecret,
+                          }, '资源已保存'),
+                      },
+                      '保存资源',
+                    ),
+                    resId
+                      ? h(
+                          'button',
+                          {
+                            type: 'button',
+                            style: btnStyle(false),
+                            onClick: () => {
+                              if (!window.confirm(`删除资源「${resName}」？`)) return;
+                              post('delResource', { id: resId }, '资源已删除');
+                              resetResDraft();
+                            },
+                          },
+                          '删除这条',
+                        )
+                      : null,
+                    resId
+                      ? h(
+                          'button',
+                          {
+                            type: 'button',
+                            style: btnStyle(false),
+                            onClick: resetResDraft,
+                          },
+                          '取消',
+                        )
+                      : null,
+                  ),
+                ),
+                h('div', { style: { marginTop: 24, borderTop: `1px solid ${C.border2}` } }),
                 h(
                   'p',
                   { style: { fontSize: 13, color: C.text2, margin: '14px 0 8px' } },
@@ -804,7 +1003,8 @@ window.__ModuleLoader__.load({
     function apply(ctx) {
       ctx.slots.inject('sidebar.panellist', () =>
         ctx.slots.register(
-          { name: 'sidebar.panellist', id: PANEL_ID, order: 40, label: () => '肥鱼记忆' },
+          // 跟 Jet Hub（order 20）一样在右滑面板，紧挨着它
+          { name: 'sidebar.panellist', id: PANEL_ID, order: 25, label: () => '肥鱼记忆' },
           Icon,
         ),
       );

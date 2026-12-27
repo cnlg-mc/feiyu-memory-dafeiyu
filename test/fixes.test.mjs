@@ -24,13 +24,11 @@ import {
 /**
  * 两端排序基准的**唯一**判据。
  *
- * 网页端 client/index.js、手机端 host/index.mjs 的 collect()、
- * 以及两处序号解析（resolveByIndex / panelDiaryByIndex），
+ * 网页端 client/index.js 与后端 host/index.mjs 的 panelDiaryByIndex
  * 都必须按 created_at 正序。updated_at 会因编辑跳位 → 序号对不上 → 删错人。
+ * App 端原生面板已移除，只用网页端界面。
  */
 const SORT_SOURCES = [
-  ['src/host/index.mjs', 'collect()'],
-  ['src/host/index.mjs', 'resolveByIndex'],
   ['src/host/index.mjs', 'panelDiaryByIndex'],
   ['src/client/index.js', 'd.diary.slice().sort'],
 ];
@@ -70,7 +68,7 @@ test('所有排序点都按 created_at 正序，没有 updated_at 参与的比�
 test('两端显示的条数口径一致：网页端也过滤 kind === "note"', () => {
   const host = readSource('../src/host/index.mjs');
   const client = readSource('../src/client/index.js');
-  // 手机端 collect() 过滤 note；网页端拿的是 panelState() 的 diary，那里也要过滤
+  // 后端 panelState() 的 diary 和网页端口径一致，都按 created_at 正序
   const panelState = host.slice(host.indexOf('async function panelState'));
   const diaryBlock = panelState.slice(0, panelState.indexOf('traits:'));
   assert.ok(
@@ -270,4 +268,45 @@ test('半截 skill 字段（缺正文）被丢弃，不写半成品', async () =
   );
   assert.equal(applied.skill, null);
   assert.ok(applied.notes.some((n) => n.includes('技能字段不完整')));
+});
+
+/* ───────────────────── 资源条目（代理 / token） ───────────────────── */
+
+test('资源条目能增、改、删，敏感内容打码', async () => {
+  const { readResources, upsertResource, removeResource, maskContent } = await import('../src/core/resources.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'feiyu-res-'));
+  try {
+    assert.deepEqual(await readResources(dir), []);
+    const a = await upsertResource(dir, {
+      category: '代理', name: 'Clash 订阅', content: 'https://example.com/sub?token=abc123456789', note: '5 节点', secret: true,
+    });
+    assert.equal(a.category, '代理');
+    assert.equal(maskContent(a.content, true), 'http••••••6789');
+    assert.equal(maskContent(a.content, false), 'https://example.com/sub?token=abc123456789');
+
+    // 同名 id 更新
+    const b = await upsertResource(dir, { id: a.id, category: 'token', name: 'PAT', content: 'ghp_xxx', secret: true });
+    assert.equal(b.id, a.id);
+    assert.equal((await readResources(dir)).length, 1);
+    assert.equal((await readResources(dir))[0].name, 'PAT');
+
+    assert.equal(await removeResource(dir, a.id), true);
+    assert.deepEqual(await readResources(dir), []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('App 端原生面板已移除，只保留网页端', () => {
+  const host = readSource('../src/host/index.mjs');
+  const pkg = JSON.parse(readSource('../package.json'));
+  assert.ok(!host.includes("ctx.inject(['dshGo']"), 'App 端 dg.panel 原生面板应已删除');
+  assert.equal(pkg.dshGo, undefined, 'package.json 不应再声明 dshGo 清单');
+});
+
+test('网页端技能页同时包含资源条目和 SKILL.md 技能', () => {
+  const client = readSource('../src/client/index.js');
+  assert.ok(client.includes("post('saveResource'"), '应有保存资源入口');
+  assert.ok(client.includes("post('delResource'"), '应有删除资源入口');
+  assert.ok(client.includes("post('saveSkill'"), '应保留 SKILL.md 技能入口');
 });

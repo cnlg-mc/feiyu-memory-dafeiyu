@@ -62,6 +62,7 @@ import {
 } from '../core/consolidate.mjs';
 import { resolveConfig, buildSchema, CONFIG_SPEC } from '../core/config.mjs';
 import { listSkills, saveSkill, deleteSkill, parseSkillFile } from '../core/skills.mjs';
+import { readResources, upsertResource, removeResource, CATEGORIES } from '../core/resources.mjs';
 
 /** Cordis 插件身份。模块上只有这四个属性会被读取。 */
 export const name = 'feiyu-memory-dafeiyu';
@@ -2059,6 +2060,7 @@ const appendWindow = Number.isFinite(config.appendWindowTurns) ? config.appendWi
     const rel = archive.relationship ?? {};
     const since = archive.manifest?.created_at;
     const skills = await listSkills(skillsDirectory);
+    const resources = await readResources(archiveDirectory);
     return {
       ok: true,
       ready,
@@ -2077,6 +2079,9 @@ const appendWindow = Number.isFinite(config.appendWindowTurns) ? config.appendWi
         learnedBy: s.learnedBy,
         content: s.content.slice(0, 4000),
       })),
+      // 资源条目：代理 / token / 其它（内容含敏感信息，面板默认打码）
+      resources,
+      resourceCategories: CATEGORIES,
       // 日记：**正序按 created_at**，跟手机端 collect()、序号解析、网页端完全一致。
       // 原来这里 .reverse()，网页端再排一次，两边方向就不一样了。
       // 同时过滤 kind==='note'（手机端本来就在过滤），两端条数必须一样。
@@ -2259,6 +2264,36 @@ const appendWindow = Number.isFinite(config.appendWindowTurns) ? config.appendWi
               const body = await readPanelBody(req);
               await deleteSkill(skillsDirectory, body?.name);
               return panelReply(res, 200, { ok: true });
+            } catch (err) {
+              return panelReply(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+            }
+          },
+        },
+        {
+          // 资源条目（代理 / token / 其它）：新增或更新
+          kind: 'exact',
+          path: `${PANEL_BASE}/saveResource`,
+          handler: async (req, res) => {
+            if (req.method !== 'POST') return panelReply(res, 405, { ok: false, error: 'method' });
+            try {
+              const body = await readPanelBody(req);
+              const entry = await upsertResource(archiveDirectory, body ?? {});
+              return panelReply(res, 200, { ok: true, id: entry.id });
+            } catch (err) {
+              return panelReply(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+            }
+          },
+        },
+        {
+          // 删除资源条目（真删，不可恢复）
+          kind: 'exact',
+          path: `${PANEL_BASE}/delResource`,
+          handler: async (req, res) => {
+            if (req.method !== 'POST') return panelReply(res, 405, { ok: false, error: 'method' });
+            try {
+              const body = await readPanelBody(req);
+              const ok = await removeResource(archiveDirectory, body?.id);
+              return panelReply(res, 200, { ok, removed: ok });
             } catch (err) {
               return panelReply(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
             }
@@ -2678,487 +2713,6 @@ const appendWindow = Number.isFinite(config.appendWindowTurns) ? config.appendWi
     log(`已注册工具 ${RECALL_TOOL_NAME}`);
   });
 
-  /* ─────────────────────────────────────────────────────────────
-   * dsh-go 原生界面（状态条 + 记忆面板）
-   *
-   * 原本这是单独的 local-memory 插件，现在并进来 —— 同一个档案、
-   * 同一份内存数据，不再需要装两个。面板数据直接读上面的 `archive`，
-   * 跟 feiyu_recall / 人格注入看到的是同一份，格式也一致。
-   * 只在带 dsh-go 桥接的主机上挂载（手机 App 有，普通 web 没有）。
-   * ───────────────────────────────────────────────────────────── */
-  ctx.inject(['dshGo'], (dshCtx) => {
-    const dg = dshCtx.dshGo;
-
-    const short = (text, max) => {
-      const one = String(text ?? '').replace(/\s+/g, ' ').trim();
-      return one.length > max ? `${one.slice(0, max)}…` : one;
-    };
-    const fmtTime = (ms) => {
-      if (!Number.isFinite(ms)) return '';
-      const d = new Date(ms);
-      const p = (n) => String(n).padStart(2, '0');
-      return `${d.getMonth() + 1}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
-    };
-
-    // 面板要的数据：全部从 feiyu-memory 自己的内存档案里取
-    const collect = async () => {
-      await loadPromise;
-      await drainPromise;
-      await writeChain;
-      const events = (archive.diary ?? [])
-        .filter((e) => e?.kind !== 'note')
-        .slice()
-        .sort((a, b) => (a.created_at ?? 0) - (b.created_at ?? 0));
-      const hand = (await (async () => {
-        try {
-          return await readFile(path.join(archiveDirectory, HANDNOTE_FILE), 'utf8');
-        } catch {
-          return '';
-        }
-      })())
-        .split('\n')
-        .map((line) => line.trim())
-        .filter((line) => line.startsWith('- ') && line.length > 2)
-        .map((line) => line.slice(2).trim());
-      return {
-        count: events.length,
-        familiarity: Number(archive.relationship?.familiarity ?? 0),
-        bootAt: archive.manifest?.boot?.at ?? 0,
-        dir: archiveDirectory,
-        events,
-        hand,
-      };
-    };
-
-    // 输入框上方那一行：一直能看见「记了几条」
-    dg.strip('fish-strip', (scope, emit, caps) => {
-      let alive = true;
-      const tick = async () => {
-        try {
-          const data = await collect();
-          if (!alive) return;
-          emit({ text: `日记 ${data.count} 条`, icon: 'note' });
-        } catch {
-          if (alive) emit({ text: '日记 —', icon: 'warning', tone: 'warn' });
-        }
-      };
-      void tick();
-      const timer = setInterval(() => void tick(), 60_000);
-      return () => {
-        alive = false;
-        clearInterval(timer);
-      };
-    });
-
-    // 手记是独立文件，读写都走它
-    const handPath = path.join(archiveDirectory, HANDNOTE_FILE);
-    const readHand = async () => {
-      try {
-        return await readFile(handPath, 'utf8');
-      } catch {
-        return '';
-      }
-    };
-    const writeHand = async (text) => {
-      await mkdir(archiveDirectory, { recursive: true });
-      await writeFile(handPath, String(text ?? ''), 'utf8');
-    };
-
-    const VERSION = '0.3.5';
-    let selectedDiaryId = ''; // 记忆页当前选中的日记 id
-    /** 删除队列：勾选中的日记 id。手机端没有 checkbox，用「点条目入队」。 */
-    const selectedIds = new Set();
-    /** 技能编辑草稿（面板里改完点保存） */
-    const skillDraft = { name: '', description: '', content: '' };
-    /** 待确认删除的技能名（confirm 组件确认后真正删） */
-    let pendingSkillDelete = '';
-
-    // 序号 → 条目：**统一按 created_at 正序，1-based。**
-    // 跟网页端 events、面板 diaryList 用同一把尺子。原来用 updated_at ?? created_at，
-    // 编辑过的条目会挪位，导致"看到的第 N 条"和"删掉的第 N 条"不是同一条 —— 删错人。
-    // 越界（删完列表变短、delIndex 还是旧值）返回 null，让上层报"序号不对"而不是
-    // events[n-1] 直接 undefined 触发 RangeError。
-    const resolveByIndex = (idx) => {
-      const events = archive.diary
-        .filter((e) => e?.kind !== 'note')
-        .slice()
-        .sort((a, b) => (a.created_at ?? 0) - (b.created_at ?? 0));
-      const n = Number(idx);
-      return Number.isInteger(n) && n >= 1 && n <= events.length ? events[n - 1] : null;
-    };
-
-    // 面板：分四页 —— 手记 / 人格 / 记忆 / 关于，每页能看、能编辑、能删
-    dg.panel('fish-memory', {
-      view: (scope, caps) => ({
-        v: 2,
-        type: 'stack',
-        title: `肥鱼记忆 v${VERSION}`,
-        children: [
-          { type: 'image', src: 'asset:mascot.webp', alt: '大肥鱼', aspect: 1, caption: '大肥鱼 · 端着白饭碗' },
-          {
-            type: 'tabs',
-            items: [
-              {
-                label: '手记',
-                children: [
-                  { type: 'text', text: '手记：留给每一棒的话，每轮都在。', tone: 'muted' },
-                  { type: 'text', text: { $: 'data.hand' }, tone: 'muted' },
-                  {
-                    type: 'form',
-                    label: '编辑手记（整段替换）',
-                    submitLabel: '保存手记',
-                    submit: 'saveHand',
-                    children: [
-                      {
-                        type: 'textField',
-                        label: '手记全文',
-                        bind: 'data.editHand',
-                        multiline: true,
-                        maxLines: 8,
-                        maxLength: 2000,
-                      },
-                    ],
-                  },
-                  { type: 'confirm', id: 'clearHand', confirmLabel: '确认清空', cancelLabel: '算了' },
-                ],
-              },
-              {
-                label: '人格',
-                children: [
-                  { type: 'text', text: '人格：锚点内是出厂设定，锚点外是后来学的。', tone: 'muted' },
-                  { type: 'text', text: { $: 'data.persona' }, tone: 'muted' },
-                  {
-                    type: 'form',
-                    label: '编辑人格（整段替换，请保留锚点注释）',
-                    submitLabel: '保存人格',
-                    submit: 'savePersona',
-                    children: [
-                      {
-                        type: 'textField',
-                        label: '人格全文',
-                        bind: 'data.editPersona',
-                        multiline: true,
-                        maxLines: 8,
-                        maxLength: 2000,
-                      },
-                    ],
-                  },
-                ],
-              },
-              {
-                label: '记忆',
-                children: [
-                  { type: 'metric', label: '日记条数', value: { $: 'data.count' }, caption: { $: 'data.dirState' } },
-                  { type: 'text', text: { $: 'data.diaryHint' }, tone: 'muted' },
-                  { type: 'list', items: { $: 'data.diaryList' } },
-                  {
-                    type: 'actions',
-                    items: [
-                      { label: '删除所选', action: 'delSelected', icon: 'delete', style: 'primary' },
-                      { label: '清空选择', action: 'clearSelection', icon: 'clear' },
-                    ],
-                  },
-                  { type: 'confirm', id: 'confirmDelete', confirmLabel: '确认删除', cancelLabel: '算了' },
-                  {
-                    type: 'collapsible',
-                    label: '编辑某一条（按序号）',
-                    children: [
-                      {
-                        type: 'form',
-                        label: '编辑第 N 条',
-                        submitLabel: '保存这条',
-                        submit: 'saveDiary',
-                        children: [
-                          { type: 'number', label: '第几条', bind: 'data.pickIndex', min: 1, max: 999, step: 1 },
-                          { type: 'text', text: { $: 'data.selDiaryText' }, tone: 'muted' },
-                          {
-                            type: 'textField',
-                            label: '日记正文（编辑后保存）',
-                            bind: 'data.editDiary',
-                            multiline: true,
-                            maxLines: 8,
-                            maxLength: 2000,
-                          },
-                        ],
-                      },
-                    ],
-                  },
-                ],
-              },
-              {
-                label: '技能',
-                children: [
-                  { type: 'metric', label: '技能数', value: { $: 'data.skillCount' }, caption: { $: 'data.skillsDir' } },
-                  { type: 'text', text: 'AI 学到的技能会自己写进来，下个会话就能用。', tone: 'muted' },
-                  { type: 'list', items: { $: 'data.skillList' } },
-                  {
-                    type: 'actions',
-                    items: [
-                      { label: '删除所选技能', action: 'confirmDelSkill', icon: 'delete', style: 'primary' },
-                    ],
-                  },
-                  {
-                    type: 'collapsible',
-                    label: '新建 / 改写一个技能',
-                    children: [
-                      {
-                        type: 'form',
-                        label: '技能',
-                        submitLabel: '保存技能',
-                        submit: 'saveSkill',
-                        children: [
-                          { type: 'textField', label: '名字（小写字母数字短横线）', bind: 'data.skillName', maxLength: 41 },
-                          { type: 'textField', label: '一句话说明', bind: 'data.skillDesc', maxLength: 200 },
-                          {
-                            type: 'textField',
-                            label: '正文（步骤）',
-                            bind: 'data.skillContent',
-                            multiline: true,
-                            maxLines: 8,
-                            maxLength: 2000,
-                          },
-                        ],
-                      },
-                    ],
-                  },
-                  { type: 'confirm', id: 'confirmDelSkill', confirmLabel: '确认删除', cancelLabel: '算了' },
-                ],
-              },
-              {
-                label: '关于',
-                children: [
-                  { type: 'keyValue', items: [
-                    ['版本', `v${VERSION}`],
-                    ['档案目录', { $: 'data.dir' }],
-                    ['熟悉度', { $: 'data.familiarity' }],
-                    ['状态', { $: 'data.dirState' }],
-                  ] },
-                  { type: 'callout', tone: 'info', text: '删掉的记忆会立碑，不会被磁盘合并捞回来。人格与手记的编辑即时写盘。' },
-                  { type: 'actions', items: [{ label: '刷新', action: 'refresh' }] },
-                ],
-              },
-            ],
-          },
-        ],
-      }),
-      data: (scope, emit, caps) => {
-        let alive = true;
-        const push = async () => {
-          try {
-            const data = await collect();
-            if (!alive) return;
-            const handText = await readHand();
-            const personaText = String(archive.persona ?? '');
-            const skills = await listSkills(skillsDirectory);
-            const events = data.events; // collect() 已按 created_at 正序，编号 1 = 最早
-            // ⚠️ 列表不再 reverse：显示顺序必须和 resolveByIndex / 网页端一致。
-            // 原来 reverse 后最新排在最上、编号却是 events.length-i（倒着数），
-            // 用户照着"1."去删，resolveByIndex(1) 删的却是最早那条 —— 方向相反，删错。
-            // 每项带 action：点一下就进/出删除队列（手机端没有 checkbox）。
-            const diaryList = events.map((e, i) => ({
-              title: `${selectedIds.has(String(e.id)) ? '☑' : '☐'} ${i + 1}. ${short(e.text, 40)}`,
-              subtitle: fmtTime(e.created_at ?? e.updated_at),
-              icon: 'note',
-              action: { id: 'toggleSelect', args: { id: String(e.id) } },
-              tone: selectedIds.has(String(e.id)) ? 'warn' : undefined,
-            }));
-            const selected = events.find((e) => String(e.id) === String(selectedDiaryId)) ?? events[events.length - 1];
-            if (selected) selectedDiaryId = String(selected.id);
-            const pick = Math.max(1, events.findIndex((e) => String(e.id) === String(selected?.id)) + 1);
-            const skillList = skills.map((s) => ({
-              title: `${s.name}${s.learnedBy ? ' · AI 学的' : ''}`,
-              subtitle: s.description || short(s.content, 60),
-              icon: 'book',
-              action: { id: 'pickSkill', args: { name: s.name } },
-            }));
-            emit({
-              dir: data.dir,
-              dirState: ready ? (degraded ? '档案只读' : '档案可读') : '档案加载中',
-              count: String(data.count),
-              familiarity: data.familiarity.toFixed(2),
-              hand: handText.slice(0, 7900),
-              persona: personaText.slice(0, 7900),
-              editHand: handText.slice(0, 2000),
-              editPersona: personaText.slice(0, 2000),
-              skillsDir: skillsDirectory,
-              skillCount: String(skills.length),
-              skillList,
-              skillName: skillDraft.name,
-              skillDesc: skillDraft.description,
-              skillContent: skillDraft.content,
-              diaryList,
-              diaryHint: selectedIds.size > 0
-                ? `已选 ${selectedIds.size} 条 · 点条目切换勾选`
-                : `全部日记（按时间排，共 ${events.length} 条）· 点条目勾选`,
-              pickIndex: pick,
-              delIndex: pick,
-              selDiaryText: selected ? String(selected.text ?? '').slice(0, 7900) : '还没有日记。',
-              editDiary: selected ? String(selected.text ?? '').slice(0, 2000) : '',
-              selectedCount: String(selectedIds.size),
-            });
-          } catch (err) {
-            if (alive) emit({ dirState: `读档案出错：${err instanceof Error ? err.message : String(err)}` });
-          }
-        };
-        void push();
-        const timer = setInterval(() => void push(), 30_000);
-        return () => {
-          alive = false;
-          clearInterval(timer);
-        };
-      },
-      actions: {
-        refresh: () => ({ refresh: true, toast: '已刷新' }),
-
-        saveHand: async (scope, event) => {
-          const v = event?.value ?? {};
-          const text = typeof v.editHand === 'string' ? v.editHand : '';
-          if (text.trim() === '') return { toast: '手记是空的，没保存' };
-          try {
-            await writeHand(text);
-            return { toast: '手记已保存', refresh: true };
-          } catch (e) {
-            return { toast: `保存失败：${e instanceof Error ? e.message : String(e)}` };
-          }
-        },
-
-        clearHand: async (scope, event) => {
-          if (event?.value?.confirmed !== true) return {};
-          try {
-            await writeHand('');
-            return { toast: '手记已清空', refresh: true };
-          } catch (e) {
-            return { toast: `清空失败：${e instanceof Error ? e.message : String(e)}` };
-          }
-        },
-
-        savePersona: async (scope, event) => {
-          const v = event?.value ?? {};
-          const text = typeof v.editPersona === 'string' ? v.editPersona : '';
-          if (text.trim() === '') return { toast: '人格是空的，没保存' };
-          try {
-            archive.persona = ensurePersonaStructure(text);
-            personaBaseline = archive.persona;
-            await persist();
-            return { toast: '人格已保存', refresh: true };
-          } catch (e) {
-            return { toast: `保存失败：${e instanceof Error ? e.message : String(e)}` };
-          }
-        },
-
-        saveDiary: async (scope, event) => {
-          const v = event?.value ?? {};
-          const text = typeof v.editDiary === 'string' ? v.editDiary : '';
-          if (text.trim() === '') return { toast: '日记正文是空的，没保存' };
-          const target = resolveByIndex(v.pickIndex);
-          if (!target) return { toast: '序号不对，照着列表填 1 到 ' + archive.diary.length };
-          target.text = text;
-          target.updated_at = Date.now();
-          selectedDiaryId = String(target.id);
-          index = buildIndex(archive.diary);
-          for (const s of sessionStates.values()) s.renderCache = { turn: -1, text: '' };
-          await persist();
-          return { toast: '日记已保存', refresh: true };
-        },
-
-        delDiary: async (scope, event) => {
-          const v = event?.value ?? {};
-          const target = resolveByIndex(v.delIndex ?? v.pickIndex);
-          if (!target) return { toast: '序号不对，照着列表填 1 到 ' + archive.diary.length };
-          const ok = await forgetEntry(String(target.id));
-          if (ok) selectedDiaryId = '';
-          return ok ? { toast: '已删除这条记忆', refresh: true } : { toast: '没删掉，可能已经不在了' };
-        },
-
-        // ── 删除队列（手机端没有 checkbox，用「点条目入队」）──
-
-        toggleSelect: async (scope, event) => {
-          const id = String(event?.value?.id ?? '');
-          if (id === '') return {};
-          if (selectedIds.has(id)) selectedIds.delete(id);
-          else selectedIds.add(id);
-          return { toast: selectedIds.has(id) ? '已勾选' : '已取消', refresh: true };
-        },
-
-        clearSelection: async () => {
-          if (selectedIds.size === 0) return { toast: '还没勾选任何一条' };
-          selectedIds.clear();
-          return { toast: '已清空选择', refresh: true };
-        },
-
-        /** 点「删除所选」：真正删除要走 confirm（真删不可恢复） */
-        delSelected: async (scope, event) => {
-          if (event?.value?.confirmed !== true) {
-            if (selectedIds.size === 0) return { toast: '还没勾选任何一条' };
-            return { toast: `要删 ${selectedIds.size} 条，点确认` };
-          }
-          const ids = [...selectedIds];
-          if (ids.length === 0) return { toast: '还没勾选任何一条' };
-          const r = await forgetEntries(ids);
-          selectedIds.clear();
-          selectedDiaryId = '';
-          return { toast: `已删除 ${r.removed} 条`, refresh: true };
-        },
-
-        // ── 技能 ──
-
-        pickSkill: async (scope, event) => {
-          const name = String(event?.value?.name ?? '');
-          if (name === '') return {};
-          const skills = await listSkills(skillsDirectory);
-          const s = skills.find((x) => x.name === name);
-          if (!s) return { toast: '技能没了' };
-          skillDraft.name = s.name;
-          skillDraft.description = s.description;
-          skillDraft.content = s.content;
-          pendingSkillDelete = s.name;
-          return { toast: `已载入 ${s.name}`, refresh: true };
-        },
-
-        saveSkill: async (scope, event) => {
-          const v = event?.value ?? {};
-          const name = String(v.skillName ?? '').trim();
-          const description = String(v.skillDesc ?? '').trim();
-          const content = String(v.skillContent ?? '').trim();
-          if (name === '') return { toast: '技能名不能空' };
-          if (content === '') return { toast: '技能正文是空的' };
-          try {
-            // 用户手动在面板里存的技能不算「AI 学的」，允许覆盖同名手写技能。
-            await saveSkill(skillsDirectory, { name, description, content }, { learned: false });
-            skillDraft.name = name;
-            skillDraft.description = description;
-            skillDraft.content = content;
-            return { toast: '技能已保存', refresh: true };
-          } catch (e) {
-            return { toast: `保存失败：${e instanceof Error ? e.message : String(e)}` };
-          }
-        },
-
-        confirmDelSkill: async (scope, event) => {
-          if (event?.value?.confirmed !== true) {
-            if (pendingSkillDelete === '') return { toast: '先点一个技能' };
-            return { toast: `要删 ${pendingSkillDelete}，点确认` };
-          }
-          if (pendingSkillDelete === '') return { toast: '先点一个技能' };
-          const name = pendingSkillDelete;
-          pendingSkillDelete = '';
-          try {
-            await deleteSkill(skillsDirectory, name);
-            if (skillDraft.name === name) {
-              skillDraft.name = '';
-              skillDraft.description = '';
-              skillDraft.content = '';
-            }
-            return { toast: `已删除技能 ${name}`, refresh: true };
-          } catch (e) {
-            return { toast: `删除失败：${e instanceof Error ? e.message : String(e)}` };
-          }
-        },
-      },
-    });
-
-    log(`已挂载 dsh-go 界面 v${VERSION}：状态条 fish-strip + 管理面板 fish-memory`);
-  });
 
   log(`已加载，档案目录：${archiveDirectory}`);
 }

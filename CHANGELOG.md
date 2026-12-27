@@ -1,5 +1,34 @@
 # 更新日志
 
+## v0.3.6 — 2026-12-27
+
+> 删掉 App 端那套原生面板，只留网页端界面；「技能」页加上资源条目（代理 / token）。
+
+### 1. 移除 App 端原生 UI
+
+`src/host/index.mjs` 里整个 `ctx.inject(['dshGo'])` 面板块（481 行）
+和 `package.json` 的 `dshGo` 清单一起删掉。
+App 右滑面板/侧边不再出现「肥鱼记忆」，手机改用网页模式看网页端界面。
+
+### 2. 技能页：两套并列
+
+- **资源条目**（新增 `src/core/resources.mjs`）：存代理、token、密钥、常用链接
+  这类可复用配置，落在档案目录 `resources.json`（权限 0600，不进注入区/召回池）。
+  分「代理 / token / 其它」三类，支持增改删、复制、敏感内容默认打码。
+  新增 `POST /feiyu-diary/saveResource`、`/delResource`。
+- **SKILL.md 技能**：保留原样，AI 学到的做法照旧写进 `~/.dsh/skills/<name>/SKILL.md`。
+
+### 3. 网页端 UI 调整
+
+- 入口 `sidebar.panellist` order 25，紧跟 Jet Hub（20）。
+- 删掉常驻的「编辑第 N 条」区块，改成点列表项才内联展开编辑框。
+- 勾选批量真删保持不变。
+
+### 4. 测试
+
+`test/fixes.test.mjs` 扩到 14 条行为级守卫（新增资源读写/打码、
+App 端原生 UI 已移除、技能页两套并存）。
+
 ## v0.3.5 — 2026-12-26
 
 > 三条报障一起修：两端顺序不一致、删不掉（改成勾选删除）、手机端太挤；
